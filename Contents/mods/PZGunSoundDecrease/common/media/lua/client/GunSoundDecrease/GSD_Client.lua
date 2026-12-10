@@ -1,31 +1,51 @@
 --[[
     Gun Sound Decrease - lowers the gunshots you hear, by a sandbox option.
 
-    Every game sound has a user volume (GameSound.userVolume, 0 to 2, default 1).
-    What you hear is the sound script's volume times that user volume
-    (GameSoundClip.getEffectiveVolume, B42.23). The game's own per-sound panel
-    (Options > Audio > Advanced, hidden in release builds) sets it and saves it
-    to Zomboid/sounds.ini. The mod sets the user volume of each gunshot sound to
-    the player's own value times the sandbox percent.
+    Every game sound has a user volume (GameSound.userVolume, 0 to 2, default
+    1). What you hear is the sound script's volume times it
+    (GameSoundClip.getEffectiveVolume, B42.23), so the mod sets the user volume
+    of each gunshot sound to the sandbox percent of what the game would play.
+
+    The catch: GameSound.getUserVolume() answers 1 unless
+    SystemDisabler.getEnableAdvancedSoundOptions() is on, and the released game
+    never turns it on. So the mod turns it on ("the gate"), which owes:
+      * The gate is global: every sound's stored user volume starts being read,
+        including values loaded from sounds.ini that the game was ignoring. So
+        when the mod opens the gate itself, every sound is set to 1 first,
+        which is what the game was playing them at.
+      * The gate draws the hidden "Advanced" button in Options > Audio. Its
+        per-sound screen saves every sound's stored volume to sounds.ini, so it
+        would save the lowered gunshots. While the gate is the mod's,
+        MainOptions:addSoundPanel (the only place the button is drawn) runs with
+        the gate shut.
+      * Another mod may hold the gate: Shadowcopter does for its helicopter
+        slider, and advanced sound options mods do. A gate found open is left
+        as it is, and its stored volumes are the player's. If its owner shuts
+        it, the mod opens it again on the next tick. The mod never shuts it
+        itself: leaving a save does (IngameState.exit -> SystemDisabler.Reset).
+      * Under another mod's gate the per-sound screen can be shown. While it is
+        open the gunshots go back to what the game would play them at, so the
+        screen shows and saves those. A change made there is kept and lowered
+        once the screen closes.
+
+    GameSounds.saveINI is not wrapped: from B42.23, ConfigFile.write refuses to
+    run while any mod function is on the call stack (LuaManager.
+    disallowModCallers), so a wrapper would stop the screen from saving.
 
     Zombies are not affected: what they hear comes from the weapon's
-    SoundRadius and the Firearm Noise Multiplier sandbox option, not from these
-    volumes.
+    SoundRadius and the Firearm Noise Multiplier sandbox option.
 
     Gunshot sounds are the SwingSound of every ranged weapon script (all vanilla
     firearms, and gun mods that bring their own sound scripts), plus its
-    "FullAuto" variant, which ISReloadWeaponAction.attackHook loops in automatic
-    fire mode.
+    "FullAuto" variant, which ISReloadWeaponAction.attackHook loops in
+    automatic fire mode.
 
-    Leaving a save resets every sound (IngameState.exit and Core.ResetLua call
-    GameSounds.Reset, and reloaded sound scripts start at 1) and sounds.ini is
-    read again on the next load, so the lowered volumes never reach the main
-    menu or another save. They could only leak through GameSounds.saveINI,
-    which writes the current volumes of all sounds, so it is wrapped to write
-    the player's own values instead.
+    Leaving a save resets every sound and the gate (GameSounds.Reset,
+    SystemDisabler.Reset), so nothing reaches the main menu or another save.
 
-    Sandbox options have no change event, so the percent is checked once per
-    in-game minute: an admin changing it in MP takes effect right away.
+    Sandbox options have no change event, so every tick (paused too) checks the
+    percent, the gate and the per-sound screen. That is a few table lookups and
+    one Java call; the sounds themselves are only touched when one changed.
 --]]
 
 GSD = GSD or {}
@@ -34,9 +54,10 @@ GSD.DEFAULT_PERCENT = 50
 
 -- State for this game session (the Lua state is rebuilt for each save):
 --   sounds   names of the gunshot sounds, found on the first apply
---   base     [name] = the player's own user volume, the one sounds.ini holds
+--   base     [name] = what the game would play the sound at without the mod
 --   applied  [name] = the user volume the mod set, as the game read it back
---   factor   the factor in use, nil before the first apply
+--   factor   the factor applied, nil while the gunshots are not lowered
+--   ownGate  the mod opened the gate (it was shut)
 GSD.base = GSD.base or {}
 GSD.applied = GSD.applied or {}
 
@@ -72,14 +93,31 @@ function GSD.findGunshotSounds()
     return names
 end
 
--- Sets every gunshot sound to the player's own volume times factor.
+-- Opens the gate if it is shut. Until now the game played every sound at 1,
+-- whatever its stored volume, so stored volumes other than 1 are set to 1.
+function GSD.openGate()
+    if SystemDisabler.getEnableAdvancedSoundOptions() then return end
+    SystemDisabler.setEnableAdvancedSoundOptions(true)
+    GSD.ownGate = true
+    local categories = GameSounds.getCategories()
+    for i = 0, categories:size() - 1 do
+        local sounds = GameSounds.getSoundsInCategory(categories:get(i))
+        for j = 0, sounds:size() - 1 do
+            local sound = sounds:get(j)
+            if sound:getUserVolume() ~= 1 then sound:setUserVolume(1) end
+        end
+    end
+end
+
+-- Lowers every gunshot sound to factor times what the game would play it at.
 function GSD.apply(factor)
+    GSD.openGate()
     GSD.sounds = GSD.sounds or GSD.findGunshotSounds()
     for _, name in ipairs(GSD.sounds) do
         local sound = GameSounds.getSound(name)
         local current = sound:getUserVolume()
-        -- Not set by the mod yet, or changed in the per-sound panel since: it
-        -- is the player's own volume.
+        -- Not set by the mod yet, or changed since (the gate was opened again,
+        -- the per-sound screen): it is what the game plays the sound at.
         if current ~= GSD.applied[name] then
             GSD.base[name] = current
         end
@@ -90,45 +128,61 @@ function GSD.apply(factor)
     GSD.factor = factor
 end
 
--- Puts back the player's own volumes. A sound changed in the per-sound panel
--- keeps the new value, which becomes their own.
-function GSD.restore()
+-- Puts the gunshots back to what the game would play them at. A sound changed
+-- by someone else since keeps the new value.
+function GSD.release()
     for name, applied in pairs(GSD.applied) do
         if GameSounds.isKnownSound(name) then
             local sound = GameSounds.getSound(name)
-            local current = sound:getUserVolume()
-            if current == applied then
+            if sound:getUserVolume() == applied then
                 sound:setUserVolume(GSD.base[name])
-            else
-                GSD.base[name] = current
             end
         end
     end
     GSD.applied = {}
+    GSD.factor = nil
 end
 
--- Applies the sandbox percent if it changed.
-function GSD.update()
+-- Is vanilla's per-sound volume screen on screen?
+function GSD.soundScreenOpen()
+    local options = MainOptions and MainOptions.instance
+    local screen = options and options.gameSounds
+    return screen ~= nil and screen:isReallyVisible() == true
+end
+
+function GSD.tick()
     local factor = GSD.getFactor()
-    if factor ~= GSD.factor then
+    if factor >= 1 or GSD.soundScreenOpen() then
+        if GSD.factor then GSD.release() end
+    elseif factor ~= GSD.factor or not SystemDisabler.getEnableAdvancedSoundOptions() then
         GSD.apply(factor)
     end
 end
 
--- Makes sounds.ini get the player's own volumes, not the lowered ones.
-function GSD.wrapSaveINI()
-    if GSD.originalSaveINI or not (GameSounds and GameSounds.saveINI) then return end
-    GSD.originalSaveINI = GameSounds.saveINI
-    GameSounds.saveINI = function()
-        local factor = GSD.factor
-        if factor == nil then return GSD.originalSaveINI() end
-        GSD.restore()
-        local ok, err = pcall(GSD.originalSaveINI)
-        GSD.apply(factor)
-        if not ok then error(err) end
+-- Keeps the "Advanced" button hidden while the gate is the mod's. The guard is
+-- on the MainOptions table, which a debug Lua reload replaces with a fresh one.
+function GSD.hookSoundPanel()
+    if not (MainOptions and MainOptions.addSoundPanel) or MainOptions.GSD_hooked then return end
+    MainOptions.GSD_hooked = true
+    local addSoundPanel = MainOptions.addSoundPanel
+    function MainOptions:addSoundPanel(...)
+        local ours = GSD.ownGate and SystemDisabler.getEnableAdvancedSoundOptions()
+        if ours then SystemDisabler.setEnableAdvancedSoundOptions(false) end
+        addSoundPanel(self, ...)
+        if ours then SystemDisabler.setEnableAdvancedSoundOptions(true) end
     end
 end
 
-GSD.wrapSaveINI()
-Events.OnGameStart.Add(GSD.update)
-Events.EveryOneMinute.Add(GSD.update)
+-- At file load, because vanilla builds the options screen from its own
+-- OnGameStart handler, before ours runs; again at game start in case
+-- MainOptions was not defined yet.
+GSD.hookSoundPanel()
+-- Added once, and calling through GSD so a debug Lua reload runs the new code.
+if not GSD.eventsAdded then
+    GSD.eventsAdded = true
+    Events.OnGameStart.Add(function()
+        GSD.hookSoundPanel()
+        GSD.tick()
+    end)
+    Events.OnTickEvenPaused.Add(function() GSD.tick() end)
+end

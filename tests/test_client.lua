@@ -6,7 +6,18 @@ local function startGame(sandbox, soundNames, items)
     return game
 end
 
+local function tick(game)
+    fire(game, "OnTickEvenPaused")
+end
+
 print("GSD_Client")
+
+-- The mock itself: the game ignores stored volumes while the gate is shut.
+test("a stored volume is not heard while the gate is shut", function()
+    local game = newGame(VANILLA_SOUNDS, VANILLA_ITEMS, nil)
+    game.sounds.M9Shoot:setUserVolume(0.5)
+    eq(heard(game, "M9Shoot"), 1, "heard")
+end)
 
 test("finds the shot sounds of ranged weapons, with their full-auto loop", function()
     newGame(VANILLA_SOUNDS, VANILLA_ITEMS, nil)
@@ -25,22 +36,28 @@ test("skips sounds that do not exist and never creates one", function()
     eq(#game.created, 0, "sounds created")
 end)
 
-test("sets gunshots to the sandbox percent and leaves other sounds alone", function()
+test("the game plays gunshots at the sandbox percent, other sounds unchanged", function()
     local game = startGame({ GunshotVolume = 50 })
-    near(volume(game, "M9Shoot"), 0.5, "M9Shoot")
-    near(volume(game, "M16Shoot"), 0.5, "M16Shoot")
-    near(volume(game, "M16ShootFullAuto"), 0.5, "M16ShootFullAuto")
-    near(volume(game, "JS2000ShotgunShoot"), 0.5, "JS2000ShotgunShoot")
-    eq(volume(game, "M9Rack"), 1, "M9Rack")
-    eq(volume(game, "BaseballBatSwing"), 1, "BaseballBatSwing")
-    eq(volume(game, "PipeBombThrow"), 1, "PipeBombThrow")
+    eq(game.gate, true, "gate")
+    near(heard(game, "JS2000ShotgunShoot"), 0.5, "JS2000ShotgunShoot")
+    near(heard(game, "M9Shoot"), 0.5, "M9Shoot")
+    near(heard(game, "M16Shoot"), 0.5, "M16Shoot")
+    near(heard(game, "M16ShootFullAuto"), 0.5, "M16ShootFullAuto")
+    eq(heard(game, "M9Rack"), 1, "M9Rack")
+    eq(heard(game, "BaseballBatSwing"), 1, "BaseballBatSwing")
+    eq(heard(game, "Helicopter"), 1, "Helicopter")
 end)
 
-test("0 mutes, 100 leaves them as they are", function()
+test("0 mutes", function()
     local game = startGame({ GunshotVolume = 0 })
-    eq(volume(game, "M9Shoot"), 0, "at 0")
-    game = startGame({ GunshotVolume = 100 })
-    eq(volume(game, "M9Shoot"), 1, "at 100")
+    eq(heard(game, "JS2000ShotgunShoot"), 0, "heard")
+end)
+
+test("100 leaves the game as it was: gate shut, nothing touched", function()
+    local game = startGame({ GunshotVolume = 100 })
+    tick(game)
+    eq(game.gate, false, "gate")
+    eq(game.sounds.M9Shoot.stored, 1, "stored M9Shoot")
 end)
 
 test("uses 50 when the option is missing, and clamps odd values", function()
@@ -51,86 +68,122 @@ test("uses 50 when the option is missing, and clamps odd values", function()
     eq(GSD.getFactor(), 0, "too low")
 end)
 
-test("scales the player's own per-sound volume", function()
+test("volumes from sounds.ini that the game ignored stay ignored when the mod opens the gate", function()
     local game = newGame(VANILLA_SOUNDS, VANILLA_ITEMS, { GunshotVolume = 50 })
-    game.sounds.M9Shoot:setUserVolume(0.8)   -- from sounds.ini
-    game.sounds.M16Shoot:setUserVolume(1.6)
+    game.sounds.M9Rack:setUserVolume(0.4)    -- loaded from sounds.ini, gate shut
+    game.sounds.M9Shoot:setUserVolume(0.8)
     fire(game, "OnGameStart")
-    near(volume(game, "M9Shoot"), 0.4, "M9Shoot")
-    near(volume(game, "M16Shoot"), 0.8, "M16Shoot")
+    eq(heard(game, "M9Rack"), 1, "M9Rack")
+    near(heard(game, "M9Shoot"), 0.5, "M9Shoot")
+    eq(GSD.ownGate, true, "own gate")
+end)
+
+test("under another mod's gate, keeps the player's volumes and scales them", function()
+    local game = newGame(VANILLA_SOUNDS, VANILLA_ITEMS, { GunshotVolume = 50 })
+    game.gate = true                          -- an advanced sound options mod
+    game.sounds.M9Rack:setUserVolume(0.4)
+    game.sounds.M9Shoot:setUserVolume(0.8)
+    fire(game, "OnGameStart")
+    near(heard(game, "M9Rack"), 0.4, "M9Rack")
+    near(heard(game, "M9Shoot"), 0.4, "M9Shoot")
+    eq(GSD.ownGate, nil, "own gate")
+end)
+
+test("rides Shadowcopter's gate and takes it over when Shadowcopter shuts it", function()
+    local game = newGame(VANILLA_SOUNDS, VANILLA_ITEMS, { GunshotVolume = 30 })
+    -- Shadowcopter engages first: opens the gate, lowers the helicopter.
+    game.gate = true
+    game.sounds.Helicopter:setUserVolume(0.2)
+    fire(game, "OnGameStart")
+    near(heard(game, "JS2000ShotgunShoot"), 0.3, "shotgun while riding")
+    near(heard(game, "Helicopter"), 0.2, "helicopter left alone")
+    -- Its slider goes back to 100: it restores the helicopter and shuts the gate.
+    game.sounds.Helicopter:setUserVolume(1)
+    game.gate = false
+    tick(game)
+    eq(game.gate, true, "gate open again")
+    near(heard(game, "JS2000ShotgunShoot"), 0.3, "shotgun after the takeover")
+    eq(GSD.ownGate, true, "own gate")
 end)
 
 test("does not compound when applied again", function()
     local game = startGame({ GunshotVolume = 50 })
     GSD.apply(0.5)
     GSD.apply(0.5)
-    near(volume(game, "M9Shoot"), 0.5, "M9Shoot")
+    near(heard(game, "M9Shoot"), 0.5, "M9Shoot")
 end)
 
-test("picks up a changed sandbox value on the next in-game minute", function()
+test("picks up a changed sandbox value on the next tick", function()
     local game = startGame({ GunshotVolume = 50 })
     SandboxVars.PZGunSoundDecrease.GunshotVolume = 20
-    fire(game, "EveryOneMinute")
-    near(volume(game, "M9Shoot"), 0.2, "after the change")
-    SandboxVars.PZGunSoundDecrease.GunshotVolume = 100
-    fire(game, "EveryOneMinute")
-    eq(volume(game, "M9Shoot"), 1, "back to 100")
+    tick(game)
+    near(heard(game, "M9Shoot"), 0.2, "after the change")
 end)
 
-test("does nothing on a minute when the value did not change", function()
+test("going to 100 mid-game puts the gunshots back", function()
+    local game = startGame({ GunshotVolume = 50 })
+    SandboxVars.PZGunSoundDecrease.GunshotVolume = 100
+    tick(game)
+    eq(heard(game, "M9Shoot"), 1, "M9Shoot")
+    SandboxVars.PZGunSoundDecrease.GunshotVolume = 40
+    tick(game)
+    near(heard(game, "M9Shoot"), 0.4, "lowered again")
+end)
+
+test("touches no sound on a tick when nothing changed", function()
     local game = startGame({ GunshotVolume = 50 })
     local applies = 0
     local apply = GSD.apply
     GSD.apply = function(f) applies = applies + 1; apply(f) end
-    fire(game, "EveryOneMinute")
-    fire(game, "EveryOneMinute")
+    tick(game)
+    tick(game)
     eq(applies, 0, "applies")
 end)
 
-test("sounds.ini gets the player's own volumes, and the game stays lowered", function()
-    local game = newGame(VANILLA_SOUNDS, VANILLA_ITEMS, { GunshotVolume = 30 })
-    game.sounds.M9Shoot:setUserVolume(0.8)
+test("while the per-sound screen is open the gunshots are the player's, and a change there is kept", function()
+    local game = newGame(VANILLA_SOUNDS, VANILLA_ITEMS, { GunshotVolume = 50 })
+    game.gate = true                          -- the screen needs another mod's gate
     fire(game, "OnGameStart")
-    GameSounds.saveINI()
-    eq(game.saveCount, 1, "saves")
-    near(game.saved.M9Shoot, 0.8, "saved M9Shoot")
-    eq(game.saved.M16Shoot, 1, "saved M16Shoot")
-    eq(game.saved.M9Rack, 1, "saved M9Rack")
-    near(volume(game, "M9Shoot"), 0.24, "M9Shoot after the save")
-    near(volume(game, "M16Shoot"), 0.3, "M16Shoot after the save")
-end)
-
-test("a gunshot changed in the per-sound panel is saved as the player's own", function()
-    local game = startGame({ GunshotVolume = 50 })
-    game.sounds.M9Shoot:setUserVolume(0.6)   -- dragged in Options > Audio > Advanced
-    GameSounds.saveINI()                     -- the panel saves on close
+    showSoundScreen(game, true)
+    tick(game)
+    eq(heard(game, "M9Shoot"), 1, "M9Shoot while open")
+    game.sounds.M9Shoot:setUserVolume(0.6)    -- dragged by the player
+    GameSounds.saveINI()                      -- saved on close
+    showSoundScreen(game, false)
+    tick(game)
     near(game.saved.M9Shoot, 0.6, "saved M9Shoot")
     eq(game.saved.M16Shoot, 1, "saved M16Shoot")
-    near(volume(game, "M9Shoot"), 0.3, "M9Shoot after the save")
+    near(heard(game, "M9Shoot"), 0.3, "M9Shoot after")
+    near(heard(game, "M16Shoot"), 0.5, "M16Shoot after")
 end)
 
-test("saving before the game started writes the volumes unchanged", function()
-    local game = newGame(VANILLA_SOUNDS, VANILLA_ITEMS, { GunshotVolume = 50 })
-    GameSounds.saveINI()
-    eq(game.saveCount, 1, "saves")
-    eq(game.saved.M9Shoot, 1, "saved M9Shoot")
-    eq(volume(game, "M9Shoot"), 1, "M9Shoot")
-end)
-
-test("re-lowers the gunshots even when the save fails", function()
+test("hides the Advanced button while the gate is the mod's", function()
     local game = startGame({ GunshotVolume = 50 })
-    GSD.originalSaveINI = function() error("disk full") end
-    local ok = pcall(GameSounds.saveINI)
-    eq(ok, false, "error passed on")
-    near(volume(game, "M9Shoot"), 0.5, "M9Shoot")
+    MainOptions:addSoundPanel()
+    eq(game.panelGates[1], false, "gate while building")
+    eq(game.gate, true, "gate after")
 end)
 
-test("wraps saveINI only once when the file is loaded again", function()
+test("leaves the Advanced button to another mod's gate", function()
+    local game = newGame(VANILLA_SOUNDS, VANILLA_ITEMS, { GunshotVolume = 50 })
+    game.gate = true
+    fire(game, "OnGameStart")
+    MainOptions:addSoundPanel()
+    eq(game.panelGates[1], true, "gate while building")
+end)
+
+test("does not wrap GameSounds.saveINI (B42.23 blocks writes with a mod on the stack)", function()
+    local game = startGame({ GunshotVolume = 50 })
+    eq(GameSounds.saveINI, game.saveINI, "saveINI")
+end)
+
+test("loading the file again adds no second hook or handler", function()
     local game = startGame({ GunshotVolume = 50 })
     dofile(MOD_FILE)
-    GameSounds.saveINI()
-    eq(game.saveCount, 1, "saves")
-    eq(game.saved.M9Shoot, 1, "saved M9Shoot")
+    MainOptions:addSoundPanel()
+    eq(#game.panelGates, 1, "panel builds")
+    eq(#game.handlers.OnTickEvenPaused, 1, "tick handlers")
+    eq(#game.handlers.OnGameStart, 1, "start handlers")
 end)
 
 finish("GSD_Client")

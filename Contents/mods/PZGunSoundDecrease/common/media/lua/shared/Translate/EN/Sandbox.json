@@ -1,5 +1,5 @@
 {
     "Sandbox_PZGunSoundDecrease": "Gun Sound Decrease",
-    "Sandbox_GSD_GunshotVolume": "Gunshot Volume (%)",
+    "Sandbox_GSD_GunshotVolume": "Gunshot Volume",
     "Sandbox_GSD_GunshotVolume_tooltip": "How loud gunshots sound, in percent of normal.\n100: unchanged. 0: silent. About 30 sounds half as loud.\nOnly changes what you hear: zombies hear gunshots as before (see Firearm Noise Multiplier)."
 }
