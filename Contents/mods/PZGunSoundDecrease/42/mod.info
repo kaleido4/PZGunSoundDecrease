@@ -1,0 +1,15 @@
+name=Gun Sound Decrease
+id=PZGunSoundDecrease
+author=kaleido4
+modversion=1.0.0
+versionMin=42.0.0
+description=Adds a sandbox option to turn down the gunshots you hear. <LINE>
+description= <LINE>
+description=<H2>Sandbox options <LINE>
+description=<TEXT>* Gunshot Volume (%): how loud gunshots sound, in percent of normal. 100 leaves them as they are, 0 mutes them. About 30 sounds half as loud. Default 50. <LINE>
+description= <LINE>
+description=Only changes what you hear: zombies still hear your shots as far away as before (that is the vanilla Firearm Noise Multiplier). <LINE>
+description=Works for every vanilla gun, full-auto fire included, and for gun mods that use their own sound scripts. <LINE>
+description= <LINE>
+description=Can be added to existing saves. <LINE>
+description=Does not replace game files.

@@ -1,0 +1,7 @@
+VERSION = 1,
+
+option PZGunSoundDecrease.GunshotVolume
+{
+    type = integer, min = 0, max = 100, default = 50,
+    page = PZGunSoundDecrease, translation = GSD_GunshotVolume,
+}
